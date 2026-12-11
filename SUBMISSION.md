@@ -30,9 +30,11 @@ InfuSafe is a working model of the software inside a pump, running on QNX 8.0:
 
 - A **pump driver** is a QNX resource manager at `/dev/pump`. You can `cat` it, `echo "start 120"` into it, or control it with `devctl`. It always starts STOPPED (fail-safe).
 - A **sensor** process samples pressure and flow every millisecond (1 kHz timer pulses) and sends each sample to the safety controller by QNX message passing.
-- A **safety controller** checks every sample: occlusion, free flow, stuck sensor and sensor loss. On a fault it stops the pump and measures how long that took with `ClockCycles()`.
+- A **safety controller** checks every sample: occlusion, free flow, air in line, stuck sensor and sensor loss. On a fault it stops the pump and measures how long that took with `ClockCycles()`.
 - A **safety link**: the safety controller's open file descriptor to `/dev/pump` is marked as its link. If the controller dies for any reason, the QNX process manager closes that descriptor, and the driver stops the pump in its `io_close_ocb` handler. No timeout, no polling.
 - An **interlock**: the pump refuses to start while no safety controller is linked.
+- A **drug library** with soft and hard rate limits per drug, enforced inside the pump driver itself. Above the hard limit the pump refuses to run, whoever asks: the dashboard, a script, or `echo` into `/dev/pump`. Above the soft limit the nurse must confirm the order.
+- **Air-in-line detection**: one bubble of 50 µL at the downstream detector stops the pump on the first sample.
 - A **guardian** starts everything, watches heartbeat pulses, and restarts any process that crashes or freezes.
 - A **live dashboard** (served by a low-priority process on QNX) shows pressure, flow, alarms, a latency and jitter histogram, the process table and an event log. You can inject faults, crash or freeze any process, and load every CPU to 100%.
 
@@ -44,6 +46,7 @@ Measured on QNX 8.0 in QEMU/KVM:
 | Same, with every CPU at 100% | 4 – 12 µs |
 | Safety controller crashed → pump stopped (safety link) | 27 – 146 µs |
 | Crashed or frozen process restarted | 1 – 3 ms |
+| Air bubble detected → pump stopped | 6 – 13 µs |
 | Samples lost under full CPU load | 0 |
 
 ## How we built it
@@ -62,6 +65,7 @@ QNX features used, and where to find them:
 | `SCHED_FIFO` priorities and priority inheritance through messages | `include/infusion.h`, `src/common.c` |
 | `posix_spawn`, `waitpid`, `_syspage_ptr->num_cpu` | `src/guardian.c`, `src/loadgen.c` |
 | `RLIMIT_CORE = 0` for the safety chain | `src/common.c` |
+| Drug library check in the driver (`DCMD_PUMP_START_DRUG`, `EDOM`/`ERANGE`) | `include/druglib.h`, `src/pumpd.c` |
 
 ## Challenges we ran into
 
@@ -76,6 +80,7 @@ QNX features used, and where to find them:
 - Full CPU load does not hurt the safety chain: trips stay at 4–12 µs and no sample is lost.
 - Every scenario in the video is live on QNX 8.0. Nothing is mocked.
 - A step-by-step tutorial that anyone can follow on a free QNX license.
+- A hazard table that maps every safety control to its code and to IEC 62304, IEC 60601-2-24 and ISO 14971 ([docs/SAFETY.md](https://github.com/sherifdd12/infusafe-qnx/blob/main/docs/SAFETY.md)).
 
 ## What we learned
 
@@ -86,7 +91,7 @@ On QNX a file descriptor is a live connection to a server process, so "is my pee
 - Run on a Raspberry Pi 4 (`make ARCH=aarch64le`) with a real pressure sensor and a stepper motor.
 - Use QNX security policies (secpol) so only the safety controller may send `DCMD_PUMP_ALARM`.
 - Use adaptive partitioning to guarantee CPU budget for the safety chain.
-- A drug library with per-drug rate limits, as real pumps have.
+- Bolus doses and a volume-to-be-infused limit in the drug library.
 
 ---
 

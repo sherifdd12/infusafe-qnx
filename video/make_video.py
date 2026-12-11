@@ -33,11 +33,15 @@ SEGMENTS = [
     ("term", "Everything here runs on QNX eight in QEMU, built with the QNX q c c toolchain. "
              "Six separate processes talk through QNX native message passing. The sensor runs at priority sixty, "
              "the safety controller at fifty eight, and the pump driver, a resource manager at slash dev slash pump, at fifty six."),
-    ("start", "This is the live dashboard, served from QNX. We start an infusion at one hundred twenty milliliters per hour. "
+    ("drugs", "This is the live dashboard, served from QNX. Before any medicine runs, the pump checks its drug library. "
+              "We ask for sixty milliliters per hour of heparin. The hard limit is forty, so the pump driver itself refuses, "
+              "whoever asks. Thirty is above the soft limit, so the nurse must confirm it first."),
+    ("start", "Now a basic infusion at one hundred twenty milliliters per hour. "
               "The sensor sends a pressure and flow sample every millisecond, and the safety controller checks every one of them."),
     ("occlusion", "Now we block the line. Pressure climbs, and after three samples above three hundred millimeters of mercury, "
                   "the safety controller stops the pump, a few microseconds after the sample arrived."),
     ("freeflow", "A free flow failure, where the medicine runs far too fast, is caught the same way."),
+    ("air", "And an air bubble at the line's detector stops the pump on the very first sample."),
     ("crash", "Now the hard case. We crash the safety controller itself, in the middle of an infusion. "
               "Its open file to the pump driver is a safety link. When it dies, the QNX kernel closes that file, "
               "and the driver stops the pump at once. Here, in microseconds, long before the supervisor even notices. "
@@ -47,14 +51,16 @@ SEGMENTS = [
     ("stress", "Finally, full CPU stress. Busy threads load every core to one hundred percent. "
                "The safety chain runs at higher fixed priorities, so nothing changes. "
                "We block the line again, and the pump still stops within microseconds."),
-    ("end", "InfuSafe. Microsecond safety trips, crash proof by design, and fully open source, "
+    ("end", "InfuSafe. Dose limits enforced in the driver, microsecond safety trips, crash proof by design, and fully open source, "
             "with a step by step tutorial. Built for QNX eight."),
 ]
 
 CAPTIONS = {
+    "drugs": "Drug library: soft and hard limits enforced inside the pump driver, not the UI",
     "start": "1 kHz sensor → safety controller → pump driver, all via QNX message passing",
     "occlusion": "Line occlusion: pressure > 300 mmHg for 3 samples → pump stopped",
     "freeflow": "Free flow: flow far above the set rate → pump stopped",
+    "air": "Air in line: bubble ≥ 50 µL at the detector → pump stopped",
     "crash": "Crash safetyd: kernel closes its fd → /dev/pump stops the pump (io_close_ocb)",
     "freeze": "Freeze sensord: 'sensor lost' after 20 ms; guardian kills + restarts it",
     "stress": "CPU stress: every core at 100% (priority 15) → safety chain (56–60) unaffected",
@@ -140,6 +146,7 @@ def last_event(pattern):
 RESULTS = {
     "occlusion": (r"SAFETY TRIP: occlusion, pump stopped (\d+) us", "Occlusion detected → pump stopped {} µs after the sample"),
     "freeflow": (r"SAFETY TRIP: free-flow, pump stopped (\d+) us", "Free flow detected → pump stopped {} µs after the sample"),
+    "air": (r"SAFETY TRIP: air-in-line, pump stopped (\d+) us", "Air bubble detected → pump stopped {} µs after the sample"),
     "crash": (r"Safety link stopped the pump (\d+) us", "safetyd crashed → kernel closed its link → pump stopped {} µs later"),
     "freeze": (r"sensord missed heartbeats for (\d+) ms", "Sensor lost → pump stopped; frozen sensord killed after {} ms and restarted"),
     "stress": (r"SAFETY TRIP: occlusion, pump stopped (\d+) us", "Every CPU at 100% → occlusion still stopped the pump in {} µs"),
@@ -200,7 +207,9 @@ async def record(dur):
                 wait = at - (time.monotonic() - start)
                 if wait > 0:
                     await hold(wait)
-                if q == "@result":
+                if q.startswith("@js:"):
+                    await pg.evaluate(q[4:])
+                elif q == "@result":
                     pat, tpl = RESULTS[key]
                     m = last_event(pat)
                     if m:
@@ -211,9 +220,15 @@ async def record(dur):
             if rest > 0:
                 await hold(rest)
 
-        await scene("start", [(0.3, "start=120")])
+        UI = "(()=>{{drugIn.value='{d}';showLimits();rateIn.value='{r}';startInfusion({c});}})()"
+        await scene("drugs", [(0.2, "@js:(()=>{drugIn.value='2';showLimits();})()"),
+                              (3.6, "@js:" + UI.format(d=2, r=60, c=0)),
+                              (9.0, "@js:" + UI.format(d=2, r=30, c=0)),
+                              (13.0, "@js:" + UI.format(d=2, r=30, c=1))])
+        await scene("start", [(0.0, "stop"), (0.3, "@js:" + UI.format(d=0, r=120, c=0))])
         await scene("occlusion", [(0.8, "fault=occlusion"), (3.0, "@result")])
         await scene("freeflow", [(0.0, "fault=none"), (0.1, "start=120"), (1.2, "fault=freeflow"), (2.6, "@result")])
+        await scene("air", [(0.0, "fault=none"), (0.1, "start=120"), (0.8, "fault=air"), (2.0, "@result")])
         await scene("crash", [(0.0, "fault=none"), (0.1, "start=120"), (3.0, "crash=safety"), (4.0, "@result")])
         await scene("freeze", [(0.0, "start=120"), (1.5, "hang=sensor"), (2.6, "@result")])
         await scene("stress", [(0.0, "fault=none"), (0.1, "reset"), (0.2, "load=1"), (0.6, "start=120"),
