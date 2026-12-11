@@ -55,6 +55,7 @@ static uint64_t t0_ms;
 static event_t  events[EVENTS_MAX];
 static uint32_t ev_head = 0, ev_count = 0;
 static pid_t    load_pid = -1;
+static uint64_t demo_kill_cycles = 0;   /* ClockCycles() when a demo crash of safetyd was sent */
 
 static void log_event(int level, const char *fmt, ...)
 {
@@ -139,6 +140,21 @@ static void recover(int id, const char *why)
         p->window_restarts = 0;
     }
     if (id == PROC_SAFETY) {
+        if (demo_kill_cycles != 0) {
+            /* How fast did the safety link stop the pump, measured on one clock? */
+            int fd = open(PUMP_PATH, O_RDONLY);
+            pump_status_t ps;
+            if (fd != -1) {
+                if (devctl(fd, DCMD_PUMP_GET, &ps, sizeof ps, NULL) == EOK &&
+                    ps.state == PUMP_ALARM && ps.alarm == ALARM_SAFETY_LOST &&
+                    ps.stop_cycles > demo_kill_cycles) {
+                    log_event(2, "Safety link stopped the pump %llu us after safetyd was hit",
+                              (unsigned long long)cycles_to_us(ps.stop_cycles - demo_kill_cycles));
+                }
+                close(fd);
+            }
+            demo_kill_cycles = 0;
+        }
         force_safe_stop();
     }
     if (p->window_restarts >= 5) {
@@ -305,6 +321,9 @@ int main(int argc, char **argv)
                 kill(procs[id].pid, SIGSTOP);
             } else {
                 log_event(1, "DEMO: crashing %s (SIGSEGV)", procs[id].name);
+                if (id == PROC_SAFETY) {
+                    demo_kill_cycles = ClockCycles();
+                }
                 kill(procs[id].pid, SIGSEGV);
             }
             break;

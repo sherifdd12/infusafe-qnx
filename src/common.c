@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
+#include <sys/resource.h>
 #include "infusion.h"
 #include "common.h"
 
@@ -62,6 +63,17 @@ void infusafe_event_close(void)
         name_close(guardian_coid);
         guardian_coid = -1;
     }
+}
+
+/* Safety-chain processes must die fast. When a process crashes, QNX holds it
+ * while the dumper writes its core file (tens of ms), and only then closes its
+ * descriptors and channels. With RLIMIT_CORE = 0 there is no dump, and the
+ * kernel tears the process down at once, so peers learn of the death in
+ * about 0.2 ms instead of about 50 ms. */
+void no_core_dumps(void)
+{
+    struct rlimit rl = { 0, 0 };
+    setrlimit(RLIMIT_CORE, &rl);
 }
 
 int set_self_priority(int prio, int policy)

@@ -98,6 +98,7 @@ int main(void)
     infusafe_progname = "sensord";
     srand((unsigned)time(NULL));
     set_self_priority(PRIO_SENSOR, SCHED_FIFO);
+    no_core_dumps();
 
     /* control channel (lower priority thread) */
     if ((att = name_attach(NULL, NAME_SENSOR, 0)) == NULL) {

@@ -70,6 +70,7 @@ On QNX the safety chain runs at fixed `SCHED_FIFO` priorities (sensor 60, safety
 ### Design notes
 
 - **Safety link.** `safetyd` marks its open descriptor with `DCMD_PUMP_BIND_SAFETY`. When any process dies, the QNX process manager closes all its descriptors, and each close reaches the resource manager as `io_close_ocb`. So `pumpd` learns about the death of the safety controller from the kernel itself, not from a timeout.
+- **No core dumps in the safety chain.** When a process crashes, QNX holds it while the dumper writes its core file, and only then closes its descriptors. We measured that this delays the close by 43 to 61 ms. `pumpd`, `safetyd` and `sensord` set `RLIMIT_CORE` to 0 at start (`no_core_dumps()` in `src/common.c`), so a crash is torn down at once and the safety link closes within about 0.2 ms. The [tutorial](docs/tutorial/TUTORIAL.md) shows this measurement step by step.
 - **Bounded waits.** A crashing process is held while its core file is written. Without care, a client blocked on it would stall too. `sensord` and `safetyd` put a 300 µs kernel timeout (`TimerTimeout` with `_NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY`) on their status reads from the pump. On a timeout they keep the last known state. Before this fix, crashing `pumpd` put a 26 ms gap into the 1 kHz loop; after it, the loop does not notice.
 - **No calls out of handlers.** The pump driver never calls into other processes from inside a resource-manager handler. Events are queued and sent by a separate thread. This avoids a deadlock between the guardian (which uses `devctl` on `/dev/pump`) and the driver.
 - **Priority inheritance.** `pumpd` and `safetyd` run their message threads at the priority of the client they serve (QNX message passing does this on its own), so a request from the 1 kHz sensor loop is handled at priority 60 even though the pump driver's base priority is 56.
@@ -159,9 +160,13 @@ Recovery (from the event log, guardian clock):
 
 | Event | Result |
 |---|---|
-| `safetyd` crashes while infusing | pump stopped by the kernel-closed safety link; guardian detects the death and restarts `safetyd` (restart takes 2 ms); new `safetyd` links again |
+| `safetyd` crashes (SIGSEGV) while infusing | pump stopped by the kernel-closed safety link **27 – 146 µs** after the crash signal (5 runs, measured by the guardian with `ClockCycles()` against the driver's own stop timestamp); the guardian notices the death about 46 ms later on its 50 ms tick and restarts `safetyd` in 1 – 2 ms; the new `safetyd` links again |
 | `sensord` frozen (SIGSTOP) while infusing | `safetyd` raises "sensor lost" after 20 ms (stop latency 2 µs); guardian kills and restarts `sensord` after about 390 ms without heartbeats |
 | `pumpd` crashes while infusing | restarted in 2 ms, comes back STOPPED; the 1 kHz loop keeps its timing |
+
+## Tutorial
+
+[docs/tutorial/TUTORIAL.md](docs/tutorial/TUTORIAL.md): *Know the instant a client dies: a crash-aware resource manager on QNX 8.0.* It builds a 140-line resource manager from scratch, runs it on QEMU, and measures how fast QNX reports a client's death, including why a crash that writes a core dump is reported hundreds of times later than one that does not.
 
 ## Limits
 

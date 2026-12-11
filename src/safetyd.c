@@ -137,6 +137,7 @@ int main(void)
 
     infusafe_progname = "safetyd";
     set_self_priority(PRIO_SAFETY, SCHED_FIFO);
+    no_core_dumps();
     memset(&stats, 0, sizeof stats);
 
     if ((att = name_attach(NULL, NAME_SAFETY, 0)) == NULL) {

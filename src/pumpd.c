@@ -319,6 +319,7 @@ int main(void)
 
     infusafe_progname = "pumpd";
     set_self_priority(PRIO_PUMP, SCHED_FIFO);
+    no_core_dumps();
 
     memset(&pump, 0, sizeof pump);
     pump.state = PUMP_STOPPED;
