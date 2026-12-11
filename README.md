@@ -11,6 +11,7 @@ InfuSafe shows how the QNX microkernel makes that guarantee cleaner:
 - a hard real-time **safety controller** checks every sensor sample at 1 kHz and stops the pump within a measured time;
 - a **safety link**: if the safety controller dies for any reason, the kernel closes its file descriptor to `/dev/pump`, and the pump driver stops the pump at once, with no polling and no watchdog delay;
 - an **interlock**: the pump refuses to start while no safety controller is linked;
+- a **drug library** with soft and hard rate limits, enforced inside the pump driver: a rate above the hard limit is refused whoever asks for it, a rate above the soft limit needs a nurse's confirmation;
 - a **guardian** restarts any part that crashes or freezes;
 - a live **web dashboard** lets you inject faults, crash processes and load the CPU, and watch the system stay safe.
 
@@ -54,8 +55,27 @@ On QNX the safety chain runs at fixed `SCHED_FIFO` priorities (sensor 60, safety
 | Occlusion | pressure above 300 mmHg for 3 samples in a row |
 | Free flow | measured flow above max(1.5 x rate, rate + 50 mL/h) for 20 samples |
 | Sensor stuck | the exact same pressure value for 250 samples |
+| Air in line | one bubble of 50 µL or more at the downstream air detector |
 | Sensor lost | no sample for more than 20 ms |
 | Safety lost | `safetyd` died: the guardian forces the pump to a safe stop before restarting it |
+
+### Drug library (dose error reduction)
+
+"Smart" pumps carry a library of drugs with a rate range for each one. InfuSafe does the same (`include/druglib.h`, values for illustration only):
+
+| Drug | Concentration | Soft limit | Hard limit |
+|---|---|---|---|
+| Heparin | 25,000 U / 250 mL | 20 mL/h | 40 mL/h |
+| Insulin (regular) | 100 U / 100 mL | 15 mL/h | 25 mL/h |
+| Morphine | 1 mg / mL | 5 mL/h | 10 mL/h |
+| Norepinephrine | 4 mg / 250 mL | 30 mL/h | 60 mL/h |
+| Normal saline 0.9% / basic | | 500 mL/h | 999 mL/h |
+
+The check lives in the pump driver (`dose_check()` in `src/pumpd.c`, `DCMD_PUMP_START_DRUG`), the only process that can move the motor. The dashboard only asks. Above the hard limit the driver returns `EDOM` and logs the refusal; above the soft limit it returns `ERANGE` until the request carries the nurse's confirmation. Because the rule is in the driver, it also holds for a script or for `echo "start 2000" > /dev/pump` in a shell.
+
+### Mapping to medical-device standards
+
+[docs/SAFETY.md](docs/SAFETY.md) maps each hazard to the code that controls it and to IEC 62304, IEC 60601-2-24, IEC 60601-1-8 and ISO 14971, and lists what a real product would still need.
 
 ### Recovery
 
@@ -131,12 +151,13 @@ pidin -f aNp | grep -E 'pumpd|safetyd|sensord'
 
 ## Demo script
 
-1. **Start** at 120 mL/h. Pressure and flow settle; volume starts counting.
-2. **Occlusion**: pressure climbs; the pump stops with `OCCLUSION`. The dashboard shows the stop latency in microseconds.
-3. **Free flow** and **Stuck sensor**: each one stops the pump with its own alarm.
-4. **Crash safetyd** while the pump runs: the guardian forces a safe stop, then restarts the controller.
-5. **Freeze sensord** (SIGSTOP): `safetyd` raises "sensor lost" within 20 ms; the guardian kills and restarts `sensord` after 350 ms.
-6. **CPU stress ON**: every core at 100%. The jitter histogram and the latency do not move.
+1. **Drug library**: pick Heparin and ask for 60 mL/h: the pump refuses (hard limit 40). Ask for 30 mL/h: it asks the nurse to confirm (soft limit 20).
+2. **Start** a basic infusion at 120 mL/h. Pressure and flow settle; volume starts counting.
+3. **Occlusion**: pressure climbs; the pump stops with `OCCLUSION`. The dashboard shows the stop latency in microseconds.
+4. **Free flow**, **Stuck sensor** and **Air in line**: each one stops the pump with its own alarm.
+5. **Crash safetyd** while the pump runs: the guardian forces a safe stop, then restarts the controller.
+6. **Freeze sensord** (SIGSTOP): `safetyd` raises "sensor lost" within 20 ms; the guardian kills and restarts `sensord` after 350 ms.
+7. **CPU stress ON**: every core at 100%. The jitter histogram and the latency do not move.
 
 ## Results
 
@@ -170,7 +191,7 @@ Recovery (from the event log, guardian clock):
 
 ## Limits
 
-This is a research prototype, not a medical device. It has not been through IEC 62304 or any regulatory process. The sensor is simulated.
+This is a research prototype, not a medical device. It has not been through IEC 62304 or any regulatory process. The sensors are simulated, and the drug limits are illustrative, not clinical guidance. See [docs/SAFETY.md](docs/SAFETY.md) for what a real product would still need.
 
 ## License
 

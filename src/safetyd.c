@@ -11,6 +11,7 @@
  *   occlusion    pressure > 300 mmHg for 3 consecutive samples
  *   free flow    flow > max(1.5 x rate, rate + 50) for 20 consecutive samples
  *   stuck sensor pressure reading identical for 250 consecutive samples
+ *   air in line  one bubble >= 50 uL at the downstream detector
  *   sensor lost  no sample for SENSOR_TIMEOUT_MS (checked by a 2 ms timer)
  */
 #include <errno.h>
@@ -29,6 +30,7 @@
 #define OCCLUSION_SAMPLES   3
 #define FREEFLOW_SAMPLES    20
 #define STUCK_SAMPLES       250
+#define AIR_BUBBLE_UL       50.0f
 
 static safety_stats_t stats;
 static int pump_fd = -1;
@@ -87,6 +89,7 @@ static const char *alarm_text(int a)
     case ALARM_FREE_FLOW:    return "free-flow";
     case ALARM_SENSOR_LOST:  return "sensor lost";
     case ALARM_SENSOR_STUCK: return "stuck sensor";
+    case ALARM_AIR_IN_LINE:  return "air-in-line";
     }
     return "?";
 }
@@ -218,7 +221,9 @@ int main(void)
             stuck_n = s->pressure_mmhg == last_pressure ? stuck_n + 1 : 0;
             last_pressure = s->pressure_mmhg;
 
-            if (occl_n >= OCCLUSION_SAMPLES) {
+            if (s->air_ul >= AIR_BUBBLE_UL) {
+                trip(ALARM_AIR_IN_LINE, s->cycles);
+            } else if (occl_n >= OCCLUSION_SAMPLES) {
                 trip(ALARM_OCCLUSION, s->cycles);
                 occl_n = 0;
             } else if (ff_n >= FREEFLOW_SAMPLES) {

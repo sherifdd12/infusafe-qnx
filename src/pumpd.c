@@ -26,6 +26,7 @@
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 #include "infusion.h"
+#include "druglib.h"
 #include "common.h"
 
 static resmgr_connect_funcs_t connect_funcs;
@@ -78,6 +79,7 @@ static const char *alarm_name(int a)
     case ALARM_SENSOR_LOST:  return "sensor-lost";
     case ALARM_SAFETY_LOST:  return "safety-controller-lost";
     case ALARM_SENSOR_STUCK: return "sensor-stuck";
+    case ALARM_AIR_IN_LINE:  return "air-in-line";
     }
     return "?";
 }
@@ -92,11 +94,29 @@ static void pump_alarm(int code)
     }
 }
 
-static int pump_start(int rate)
+/* Drug-library check. Returns EOK, EINVAL, EDOM (above the hard limit: never
+ * runs) or ERANGE (above the soft limit and not confirmed by the nurse). */
+static int dose_check(int drug, int rate, int confirm_soft)
 {
-    if (rate < 1 || rate > 999) {
+    if (drug < 0 || drug >= DRUG_COUNT || rate < 1) {
         return EINVAL;
     }
+    if (rate > DRUGS[drug].hard_max_ml_h) {
+        return EDOM;
+    }
+    if (rate > DRUGS[drug].soft_max_ml_h && !confirm_soft) {
+        return ERANGE;
+    }
+    return EOK;
+}
+
+static int pump_start(int drug, int rate, int confirm_soft)
+{
+    int rc = dose_check(drug, rate, confirm_soft);
+    if (rc != EOK) {
+        return rc;
+    }
+    pump.drug = drug;
     pump.rate_ml_h = rate;
     pump.alarm = ALARM_NONE;
     pump.state = PUMP_RUNNING;
@@ -123,8 +143,8 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     }
     pthread_mutex_lock(&lock);
     len = snprintf(buf, sizeof buf,
-                   "state=%s rate_ml_h=%d alarm=%s volume_ml=%.2f\n",
-                   state_name(pump.state), pump.rate_ml_h,
+                   "state=%s drug=\"%s\" rate_ml_h=%d alarm=%s volume_ml=%.2f\n",
+                   state_name(pump.state), DRUGS[pump.drug].name, pump.rate_ml_h,
                    alarm_name(pump.alarm), pump.volume_ul / 1000.0);
     pthread_mutex_unlock(&lock);
 
@@ -164,7 +184,7 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
     status = EOK;
     pthread_mutex_lock(&lock);
     if (sscanf(buf, "start %d", &rate) == 1) {
-        status = pump_start(rate);
+        status = safety_ocb == NULL ? EPERM : pump_start(0, rate, 0);   /* basic infusion, interlocked */
     } else if (strncmp(buf, "stop", 4) == 0) {
         pump_stop();
     } else {
@@ -221,19 +241,37 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         pump_log(0, "Safety controller linked to /dev/pump");
         break;
 
-    case DCMD_PUMP_START:
-        code = *(int32_t *)data;
+    case DCMD_PUMP_START:        /* basic infusion, no drug */
+    case DCMD_PUMP_START_DRUG: {
+        pump_start_t req = { 0, 0, 0, 0 };
+        if (msg->i.dcmd == DCMD_PUMP_START) {
+            req.rate_ml_h = *(int32_t *)data;
+        } else {
+            req = *(pump_start_t *)data;
+        }
         pthread_mutex_lock(&lock);
-        status = safety_ocb == NULL ? EPERM : pump_start(code);   /* interlock */
+        status = safety_ocb == NULL ? EPERM : pump_start(req.drug, req.rate_ml_h, req.confirm_soft);   /* interlock */
         pthread_mutex_unlock(&lock);
         if (status == EPERM) {
             pump_log(1, "Start refused: no safety controller linked");
+        } else if (status == EDOM) {
+            pump_log(2, "HARD LIMIT: %s %d mL/h > max %d mL/h. Start refused",
+                     DRUGS[req.drug].name, req.rate_ml_h, DRUGS[req.drug].hard_max_ml_h);
+        } else if (status == ERANGE) {
+            pump_log(1, "Soft limit: %s %d mL/h > %d mL/h. Nurse must confirm",
+                     DRUGS[req.drug].name, req.rate_ml_h, DRUGS[req.drug].soft_max_ml_h);
         }
         if (status != EOK) {
             return status;
         }
-        pump_log(0, "Pump started at %d mL/h", code);
+        if (req.rate_ml_h > DRUGS[req.drug].soft_max_ml_h) {
+            pump_log(1, "Started %s at %d mL/h (soft limit %d confirmed by nurse)",
+                     DRUGS[req.drug].name, req.rate_ml_h, DRUGS[req.drug].soft_max_ml_h);
+        } else {
+            pump_log(0, "Started %s at %d mL/h", DRUGS[req.drug].name, req.rate_ml_h);
+        }
         break;
+    }
 
     case DCMD_PUMP_STOP:
         pthread_mutex_lock(&lock);

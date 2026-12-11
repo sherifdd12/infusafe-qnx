@@ -20,6 +20,7 @@
 #include <sys/neutrino.h>
 #include <sys/socket.h>
 #include "infusion.h"
+#include "druglib.h"
 #include "common.h"
 #include "index_html.h"   /* generated from www/index.html */
 
@@ -58,7 +59,7 @@ static int pump_devctl(int cmd, void *data, size_t len)
     }
     rc = devctl(fd, cmd, data, len, NULL);
     close(fd);
-    return rc == EOK ? 0 : -1;
+    return rc == EOK ? 0 : rc;
 }
 
 /* ---- tiny string builder ---- */
@@ -127,15 +128,15 @@ static void build_state(sb_t *sb)
 
     sb_printf(sb, "{\"pump\":");
     if (have_pump) {
-        sb_printf(sb, "{\"state\":%d,\"alarm\":%d,\"rate\":%d,\"volume_ml\":%.3f}",
-                  ps.state, ps.alarm, ps.rate_ml_h, ps.volume_ul / 1000.0);
+        sb_printf(sb, "{\"state\":%d,\"alarm\":%d,\"rate\":%d,\"drug\":%d,\"volume_ml\":%.3f}",
+                  ps.state, ps.alarm, ps.rate_ml_h, ps.drug, ps.volume_ul / 1000.0);
     } else {
         sb_printf(sb, "null");
     }
     sb_printf(sb, ",\"sensor\":");
     if (have_sample) {
-        sb_printf(sb, "{\"seq\":%u,\"pressure\":%.1f,\"flow\":%.1f}",
-                  s.seq, s.pressure_mmhg, s.flow_ml_h);
+        sb_printf(sb, "{\"seq\":%u,\"pressure\":%.1f,\"flow\":%.1f,\"air\":%.0f}",
+                  s.seq, s.pressure_mmhg, s.flow_ml_h, s.air_ul);
     } else {
         sb_printf(sb, "null");
     }
@@ -194,6 +195,12 @@ static int do_cmd(const char *q)
 
     memset(&im, 0, sizeof im);
     memset(&fm, 0, sizeof fm);
+    {
+        pump_start_t st = { 0, 0, 0, 0 };
+        if (sscanf(q, "start=%d&drug=%d&confirm=%d", &st.rate_ml_h, &st.drug, &st.confirm_soft) >= 2) {
+            return pump_devctl(DCMD_PUMP_START_DRUG, &st, sizeof st);
+        }
+    }
     if (sscanf(q, "start=%d", &rate) == 1) {
         return pump_devctl(DCMD_PUMP_START, &rate, sizeof rate);
     }
@@ -205,7 +212,8 @@ static int do_cmd(const char *q)
         fm.hdr.type = MSG_SENSOR_FAULT;
         fm.fault = strncmp(v, "occlusion", 9) == 0 ? FAULT_OCCLUSION :
                    strncmp(v, "freeflow", 8) == 0  ? FAULT_FREE_FLOW :
-                   strncmp(v, "stuck", 5) == 0     ? FAULT_STUCK : FAULT_NONE;
+                   strncmp(v, "stuck", 5) == 0     ? FAULT_STUCK :
+                   strncmp(v, "air", 3) == 0       ? FAULT_AIR : FAULT_NONE;
         return send_msg(NAME_SENSOR, &sensor_coid, &fm, sizeof fm, NULL, 0);
     }
     if (strncmp(q, "crash=", 6) == 0 || strncmp(q, "hang=", 5) == 0) {
@@ -262,12 +270,27 @@ static void handle(int fd)
         build_state(&sb);
         reply(fd, "200 OK", "application/json", sb.buf, sb.len);
         free(sb.buf);
-    } else if (strncmp(path, "/api/cmd?", 9) == 0 && strcmp(method, "POST") == 0) {
-        if (do_cmd(path + 9) == 0) {
-            reply(fd, "200 OK", "application/json", "{\"ok\":true}", 11);
-        } else {
-            reply(fd, "400 Bad Request", "application/json", "{\"ok\":false}", 12);
+    } else if (strcmp(path, "/api/drugs") == 0) {
+        sb_t sb = { malloc(2048), 0, 2048 };
+        int i;
+        sb_printf(&sb, "[");
+        for (i = 0; i < DRUG_COUNT; i++) {
+            sb_printf(&sb, "%s{\"name\":", i ? "," : "");
+            sb_json_str(&sb, DRUGS[i].name);
+            sb_printf(&sb, ",\"conc\":");
+            sb_json_str(&sb, DRUGS[i].concentration);
+            sb_printf(&sb, ",\"soft\":%d,\"hard\":%d}", DRUGS[i].soft_max_ml_h, DRUGS[i].hard_max_ml_h);
         }
+        sb_printf(&sb, "]");
+        reply(fd, "200 OK", "application/json", sb.buf, sb.len);
+        free(sb.buf);
+    } else if (strncmp(path, "/api/cmd?", 9) == 0 && strcmp(method, "POST") == 0) {
+        int rc = do_cmd(path + 9);
+        char body[64];
+        int n = snprintf(body, sizeof body, "{\"ok\":%s,\"err\":\"%s\"}", rc == 0 ? "true" : "false",
+                         rc == 0 ? "" : rc == EDOM ? "hard-limit" : rc == ERANGE ? "soft-limit" :
+                         rc == EPERM ? "interlock" : "failed");
+        reply(fd, rc == 0 ? "200 OK" : "400 Bad Request", "application/json", body, n);
     } else {
         reply(fd, "404 Not Found", "text/plain", "not found", 9);
     }

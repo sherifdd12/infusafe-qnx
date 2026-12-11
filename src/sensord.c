@@ -63,7 +63,8 @@ static void *control_main(void *arg)
             infusafe_event(1, "Fault injected: %s",
                            msg.fault.fault == FAULT_OCCLUSION ? "line occlusion" :
                            msg.fault.fault == FAULT_FREE_FLOW ? "free flow (valve failure)" :
-                           msg.fault.fault == FAULT_STUCK     ? "stuck pressure sensor" : "cleared");
+                           msg.fault.fault == FAULT_STUCK     ? "stuck pressure sensor" :
+                           msg.fault.fault == FAULT_AIR       ? "air in the line" : "cleared");
             break;
         case MSG_SENSOR_GET: {
             sample_msg_t copy;
@@ -92,6 +93,7 @@ int main(void)
     pump_status_t ps;
     sample_msg_t s;
     float pressure = 0.0f, flow = 0.0f, stuck_value = 0.0f;
+    int air_run = 0;
     uint32_t seq = 0;
     int cur_fault, prev_state = PUMP_STOPPED;
 
@@ -180,7 +182,7 @@ int main(void)
             if (prev_state == PUMP_RUNNING && cur_fault != FAULT_STUCK) {
                 /* a stopped pump ends occlusion/free-flow faults in the demo */
                 pthread_mutex_lock(&lock);
-                if (fault == FAULT_OCCLUSION || fault == FAULT_FREE_FLOW) {
+                if (fault == FAULT_OCCLUSION || fault == FAULT_FREE_FLOW || fault == FAULT_AIR) {
                     fault = FAULT_NONE;
                 }
                 pthread_mutex_unlock(&lock);
@@ -202,6 +204,12 @@ int main(void)
             s.pressure_mmhg = pressure + noise() * 0.8f;
         }
         s.flow_ml_h = flow + noise() * 1.5f;
+        if (cur_fault == FAULT_AIR && ps.state == PUMP_RUNNING) {
+            air_run++;                                          /* bubble reaches the detector after 0.4 s */
+            s.air_ul = air_run >= 400 && air_run < 420 ? 80.0f : 0.0f;
+        } else {
+            air_run = 0;
+        }
         if (s.flow_ml_h < 0) {
             s.flow_ml_h = 0;
         }

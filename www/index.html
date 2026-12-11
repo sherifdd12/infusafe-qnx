@@ -55,6 +55,13 @@
   #events .t { color: var(--dim); margin-right: 8px; }
   .l1 { color: var(--warn); } .l2 { color: var(--alarm); font-weight: 600; }
   .full { grid-column: 1 / -1; }
+  select { background: #0d141c; color: var(--text); border: 1px solid #2a3a4a; border-radius: 7px;
+           padding: 8px; font: inherit; }
+  .notice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-weight: 600; }
+  .notice.hard { background: rgba(255,90,95,.15); border: 1px solid var(--alarm); color: var(--alarm); }
+  .notice.soft { background: rgba(255,181,71,.12); border: 1px solid var(--warn); color: var(--warn); }
+  .notice button { margin-left: 10px; }
+  #drugNow { color: var(--accent); font-weight: 600; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -72,14 +79,17 @@
            <div class="label" style="margin-top:8px" id="alarm"></div></div>
       <div><div class="label">Line pressure</div><span class="big" id="pressure">—</span><span class="unit">mmHg</span></div>
       <div><div class="label">Flow</div><span class="big" id="flow">—</span><span class="unit">mL/h</span>
-           <div class="label" style="margin-top:8px">Set <span id="rate">—</span> mL/h · Delivered <span id="vol">—</span> mL</div></div>
+           <div class="label" style="margin-top:8px"><span id="drugNow">—</span> · Set <span id="rate">—</span> mL/h · Delivered <span id="vol">—</span> mL</div></div>
     </div>
     <canvas id="chart" width="900" height="190"></canvas>
     <div class="row">
+      <select id="drugIn" onchange="showLimits()"></select>
       <input type="number" id="rateIn" value="120" min="1" max="999"> <span class="label" style="margin:0">mL/h</span>
-      <button class="go" onclick="cmd('start='+rateIn.value)">Start infusion</button>
+      <button class="go" onclick="startInfusion(0)">Start infusion</button>
       <button onclick="cmd('stop')">Stop</button>
     </div>
+    <div class="label" id="limits" style="margin-top:6px"></div>
+    <div id="notice" class="notice" hidden></div>
   </section>
 
   <section class="panel">
@@ -107,6 +117,7 @@
       <button class="danger" onclick="cmd('fault=occlusion')">Line occlusion</button>
       <button class="danger" onclick="cmd('fault=freeflow')">Free flow</button>
       <button class="danger" onclick="cmd('fault=stuck')">Stuck sensor</button>
+      <button class="danger" onclick="cmd('fault=air')">Air in line</button>
       <button onclick="cmd('fault=none')">Clear fault</button>
     </div>
     <h2 style="margin-top:16px">Crash or freeze a process</h2>
@@ -135,15 +146,51 @@
 <script>
 const $ = id => document.getElementById(id);
 const STATES = ['STOPPED', 'RUNNING', 'ALARM'];
-const ALARMS = ['', 'Occlusion', 'Free flow', 'Sensor lost', 'Safety controller lost', 'Stuck sensor'];
-let loadOn = false, connected = false;
+const ALARMS = ['', 'Occlusion', 'Free flow', 'Sensor lost', 'Safety controller lost', 'Stuck sensor', 'Air in line'];
+let loadOn = false, connected = false, DRUGS = [];
 const hist = [];       // {p, f}
 const N = 300;         // 30 s at 10 Hz
 
 async function cmd(q) {
-  try { await fetch('/api/cmd?' + q, { method: 'POST' }); } catch (e) {}
+  let res = { ok: false };
+  try { res = await (await fetch('/api/cmd?' + q, { method: 'POST' })).json(); } catch (e) {}
   poll();
+  return res;
 }
+
+function notice(cls, html) {
+  const n = $('notice');
+  n.hidden = !cls; n.className = 'notice ' + (cls || ''); n.innerHTML = html || '';
+}
+
+function showLimits() {
+  const d = DRUGS[+$('drugIn').value];
+  if (d) $('limits').textContent = `${d.conc} · soft limit ${d.soft} mL/h · hard limit ${d.hard} mL/h (enforced by the pump driver)`;
+  notice(null);
+}
+
+// The dashboard only asks. The pump driver on QNX decides: it refuses a rate
+// above the hard limit and needs a nurse's confirmation above the soft limit.
+async function startInfusion(confirm) {
+  const drug = +$('drugIn').value, rate = +$('rateIn').value, d = DRUGS[drug];
+  const r = await cmd(`start=${rate}&drug=${drug}&confirm=${confirm}`);
+  if (r.ok) { notice(null); return; }
+  if (r.err === 'hard-limit') {
+    notice('hard', `⛔ Refused by the pump: ${rate} mL/h of ${d.name} is above the hard limit of ${d.hard} mL/h.`);
+  } else if (r.err === 'soft-limit') {
+    notice('soft', `⚠ ${rate} mL/h of ${d.name} is above the soft limit of ${d.soft} mL/h. Confirm the order?` +
+      `<button onclick="startInfusion(1)">Confirm ${rate} mL/h</button><button onclick="notice(null)">Cancel</button>`);
+  } else if (r.err === 'interlock') {
+    notice('hard', '⛔ Refused by the pump: no safety controller linked.');
+  }
+}
+
+async function loadDrugs() {
+  try { DRUGS = await (await fetch('/api/drugs')).json(); } catch (e) { setTimeout(loadDrugs, 1000); return; }
+  $('drugIn').innerHTML = DRUGS.map((d, i) => `<option value="${i}">${d.name}</option>`).join('');
+  showLimits();
+}
+loadDrugs();
 
 function us(v) {
   if (v == null) return '—';
@@ -182,6 +229,7 @@ function render(s) {
     st.className = p.state === 1 ? 's-run' : p.state === 2 ? 's-alarm' : 's-stop';
     $('alarm').textContent = p.state === 2 ? 'ALARM: ' + ALARMS[p.alarm] : '';
     $('rate').textContent = p.rate || '—';
+    $('drugNow').textContent = DRUGS[p.drug] ? DRUGS[p.drug].name : '—';
     $('vol').textContent = p.volume_ml.toFixed(2);
   } else {
     $('state').textContent = 'NO DRIVER'; $('state').className = 's-alarm';

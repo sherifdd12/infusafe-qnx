@@ -51,13 +51,14 @@ enum alarm_code {
     ALARM_SENSOR_LOST,      /* no sensor samples */
     ALARM_SAFETY_LOST,      /* safety controller died: guardian forced a safe stop */
     ALARM_SENSOR_STUCK,     /* sensor value frozen */
+    ALARM_AIR_IN_LINE,      /* air bubble at the downstream detector */
 };
 
 typedef struct {
     int32_t  state;          /* enum pump_state */
     int32_t  alarm;          /* enum alarm_code */
     int32_t  rate_ml_h;      /* programmed rate */
-    int32_t  reserved;
+    int32_t  drug;           /* index into DRUGS[] (include/druglib.h) */
     uint64_t stop_cycles;    /* ClockCycles() when the pump last stopped on an alarm */
     uint64_t volume_ul;      /* volume delivered (micro-litres) */
 } pump_status_t;
@@ -68,7 +69,16 @@ typedef struct {
 #define DCMD_PUMP_START  __DIOT(_DCMD_MISC, 0x03, int32_t)   /* start at rate (mL/h), clears alarm */
 #define DCMD_PUMP_STOP   __DION(_DCMD_MISC, 0x04)            /* normal stop */
 #define DCMD_PUMP_BIND_SAFETY __DION(_DCMD_MISC, 0x05)       /* this fd is the safety controller's link */
-#define DCMD_PUMP_BIND_SAFETY __DION(_DCMD_MISC, 0x05)       /* this fd is the safety controller's link */
+
+/* start with a drug from the library (include/druglib.h); the driver enforces its limits */
+typedef struct {
+    int32_t drug;            /* index into DRUGS[] */
+    int32_t rate_ml_h;
+    int32_t confirm_soft;    /* nurse confirmed a rate above the soft limit */
+    int32_t reserved;
+} pump_start_t;
+#define DCMD_PUMP_START_DRUG __DIOT(_DCMD_MISC, 0x06, pump_start_t)
+/* START_DRUG errors: EDOM = above the hard limit (refused), ERANGE = above the soft limit, needs confirm_soft */
 
 /* ---- private message types (above the I/O range) ---- */
 enum msg_type {
@@ -102,6 +112,7 @@ typedef struct {
     uint64_t  cycles;          /* ClockCycles() at sampling time */
     float     pressure_mmhg;   /* downstream line pressure */
     float     flow_ml_h;       /* measured flow */
+    float     air_ul;          /* air bubble seen by the ultrasonic detector this sample (uL) */
 } sample_msg_t;
 
 enum fault_kind {
@@ -109,6 +120,7 @@ enum fault_kind {
     FAULT_OCCLUSION,
     FAULT_FREE_FLOW,
     FAULT_STUCK,
+    FAULT_AIR,
 };
 
 typedef struct {
