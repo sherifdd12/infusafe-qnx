@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,8 @@ static void *control_main(void *arg)
         msg_hdr_t     hdr;
     } msg;
     int rcvid;
+
+    set_self_priority(PRIO_DASH + 2, SCHED_RR);
 
     for (;;) {
         rcvid = MsgReceive(att->chid, &msg, sizeof msg, NULL);

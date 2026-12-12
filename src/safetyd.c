@@ -98,10 +98,16 @@ static const char *alarm_text(int a)
 static void trip(int alarm, uint64_t trigger_cycles)
 {
     int32_t code = alarm;
-    uint64_t done;
+    uint64_t done, timeout_ns = 300000;
     uint32_t us;
+    int rc = -1;
 
-    if (pump_fd == -1 || devctl(pump_fd, DCMD_PUMP_ALARM, &code, sizeof code, NULL) != EOK) {
+    if (pump_fd != -1) {
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                     NULL, &timeout_ns, NULL);
+        rc = devctl(pump_fd, DCMD_PUMP_ALARM, &code, sizeof code, NULL);
+    }
+    if (pump_fd == -1 || rc != EOK) {
         infusafe_event(2, "SAFETY could not reach /dev/pump for %s alarm", alarm_text(alarm));
         return;
     }

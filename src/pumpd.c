@@ -236,6 +236,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 
     case DCMD_PUMP_BIND_SAFETY:
         pthread_mutex_lock(&lock);
+        if (safety_ocb != NULL && safety_ocb != ocb) {
+            pthread_mutex_unlock(&lock);
+            pump_log(1, "Safety-link bind refused: already linked");
+            return EBUSY;
+        }
         safety_ocb = ocb;
         pthread_mutex_unlock(&lock);
         pump_log(0, "Safety controller linked to /dev/pump");
@@ -298,8 +303,8 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *ocb
             pump_alarm(ALARM_SAFETY_LOST);
             pending_alarm_event = ALARM_SAFETY_LOST;
         }
-        evq_level[evq_head % QLEN] = 2;   /* same as pump_log(), lock already held */
         if (evq_head - evq_tail < QLEN) {
+            evq_level[evq_head % QLEN] = 2;   /* same as pump_log(), lock already held */
             snprintf(evq[evq_head % QLEN], EVENT_TEXT,
                      "Safety link closed by the kernel: safety controller gone");
             evq_head++;
