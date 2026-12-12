@@ -41,7 +41,7 @@
   button.on { background: #4a3410; border-color: var(--warn); color: var(--warn); }
   input[type=number] { width: 80px; background: #0d141c; color: var(--text); border: 1px solid #2a3a4a;
                        border-radius: 7px; padding: 8px; font: inherit; }
-  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .stat .v { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .hist { display: flex; align-items: flex-end; gap: 3px; height: 70px; margin-top: 10px; }
   .hist div { flex: 1; background: var(--accent); border-radius: 2px 2px 0 0; min-height: 1px; opacity: .85; }
@@ -97,7 +97,8 @@
     <div class="stats">
       <div class="stat"><div class="label">Last trip</div><div class="v" id="lat">—</div><div class="label">sample → pump stopped</div></div>
       <div class="stat"><div class="label">Worst trip</div><div class="v" id="maxlat">—</div><div class="label">all alarms</div></div>
-      <div class="stat"><div class="label">Worst jitter</div><div class="v" id="jit">—</div><div class="label">1 kHz sensor stream</div></div>
+      <div class="stat"><div class="label">Jitter p99</div><div class="v" id="jitp99">—</div><div class="label">1 kHz sensor stream</div></div>
+      <div class="stat"><div class="label">Worst gap</div><div class="v" id="jit">—</div><div class="label">nested QEMU/WSL2 jitter</div></div>
     </div>
     <div class="label" style="margin-top:12px">Sample timing jitter histogram (µs, log scale)</div>
     <div class="hist" id="jhist"></div>
@@ -197,6 +198,19 @@ function us(v) {
   return v >= 1000 ? (v / 1000).toFixed(2) + ' ms' : v + ' µs';
 }
 
+function histP99(h) {
+  if (!h || !h.length) return null;
+  const total = h.reduce((a, b) => a + b, 0);
+  if (!total) return null;
+  const target = Math.ceil(total * 0.99);
+  let acc = 0;
+  for (let i = 0; i < h.length; i++) {
+    acc += h[i];
+    if (acc >= target) return 1 << (i + 1);
+  }
+  return 1 << h.length;
+}
+
 function draw() {
   const c = $('chart'), g = c.getContext('2d'), W = c.width, H = c.height;
   g.clearRect(0, 0, W, H);
@@ -244,6 +258,8 @@ function render(s) {
   if (sf) {
     $('lat').textContent = sf.alarms ? us(sf.last_latency_us) : '—';
     $('maxlat').textContent = sf.alarms ? us(sf.max_latency_us) : '—';
+    const p99 = histP99(sf.jitter_hist);
+    $('jitp99').textContent = p99 != null ? '<' + us(p99) : '—';
     $('jit').textContent = us(sf.max_jitter_us);
     $('samples').textContent = sf.samples.toLocaleString();
     $('alarms').textContent = sf.alarms;
